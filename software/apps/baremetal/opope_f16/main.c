@@ -19,6 +19,12 @@
 #include "baremetal/mempool_checks.h"
 #include "data_gemm_f16.h"
 
+#ifdef HWPE_MATMUL
+#define HWPE_OP MATMUL
+#else
+#define HWPE_OP GEMM
+#endif
+
 #define ELEMENTS_PER_ROW (NUM_BANKS * sizeof(int32_t) / sizeof(int16_t) )
 #define PORT_WIDTH (REDMULE_H * 2)
 #define XSHIFT 0
@@ -116,7 +122,7 @@ int main() {
     unsigned int W_ptr = (unsigned int) (l1_W);
     hwpe_soft_clear();
     mempool_wait(10);
-    opope_cfg(X_ptr, W_ptr, Y_ptr, matrix_M, matrix_N, matrix_P, 0, GEMM, Float16, Float16, 1);
+    opope_cfg(X_ptr, W_ptr, Y_ptr, matrix_M, matrix_N, matrix_P, 0, HWPE_OP, Float16, Float16, 1);
     mempool_wait(10);
     // Start OPOPE operation
     mempool_start_benchmark();
@@ -162,7 +168,7 @@ int main() {
     unsigned int W_ptr = (unsigned int) (l1_W);
     hwpe_soft_clear();
     mempool_wait(10);
-    opope_cfg(X_ptr, W_ptr, Y_ptr, (matrix_M / num_redmules), matrix_N, matrix_P, W_shift, GEMM, Float16, Float16, num_redmules);
+    opope_cfg(X_ptr, W_ptr, Y_ptr, (matrix_M / num_redmules), matrix_N, matrix_P, W_shift, HWPE_OP, Float16, Float16, num_redmules);
     mempool_wait(10);
     mempool_start_benchmark();
     time_start = mempool_get_timer();
@@ -208,7 +214,7 @@ int main() {
       unsigned int W_ptr = (unsigned int)(l1_W + W_OFFSET(ii));
       hwpe_soft_clear();
       mempool_wait(10);
-      opope_cfg(X_ptr, W_ptr, Y_ptr, matrix_M, matrix_N, matrix_P, 0, GEMM,
+      opope_cfg(X_ptr, W_ptr, Y_ptr, matrix_M, matrix_N, matrix_P, 0, HWPE_OP,
                 Float16, Float16, 1);
       mempool_wait(10);
       // Start OPOPE operation

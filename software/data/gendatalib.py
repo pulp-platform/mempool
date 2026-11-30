@@ -257,7 +257,7 @@ def generate_fgemm(my_type=np.float32, defines={}):
     X = (np.random.rand(matrix_M, matrix_N) - 0.5).astype(my_type)
     W = (np.random.rand(matrix_N, matrix_P) - 0.5).astype(my_type)
     Y = (np.random.rand(matrix_M, matrix_P) - 0.5).astype(my_type)
-    Z = np.matmul(X, W) + Y
+    Z = np.matmul(X, W) if defines.get("NO_BIAS", 0) else np.matmul(X, W) + Y
 
     X_transposed = defines["X_TRANSPOSED"] if "X_TRANSPOSED" in defines else False
     
