@@ -10,8 +10,16 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # Run riscv_opcodes from the submodule sources: an installed copy (pip install
 # of the submodule) is not updated together with the submodule and would
 # silently generate an outdated instruction set.
+# The CSR files are read with Path.iterdir(), whose order depends on the
+# filesystem: sort it so that the generated files are reproducible.
 riscv_opcodes() {
-  PYTHONPATH=$ROOT/toolchain/riscv-opcodes/src python3 -m riscv_opcodes "$@"
+  PYTHONPATH=$ROOT/toolchain/riscv-opcodes/src python3 -c '
+import pathlib, runpy, sys
+_iterdir = pathlib.Path.iterdir
+pathlib.Path.iterdir = lambda self: iter(sorted(_iterdir(self)))
+sys.argv[0] = "riscv_opcodes"
+runpy.run_module("riscv_opcodes", run_name="__main__", alter_sys=True)
+' "$@"
 }
 
 OPCODES=($(cat "$(dirname "${BASH_SOURCE[0]}")/opcodes.txt"))
