@@ -280,6 +280,13 @@ jobs:
       run: |
         git submodule update --init -- toolchain/riscv-opcodes
         pip install -r python-requirements.txt
+    - name: Recover the Bender version
+      run: echo "bender-version=$(sed -n 's/^BENDER_VERSION *= *//p' Makefile)" >> $GITHUB_ENV
+    - name: Cache Bender
+      uses: actions/cache@v4
+      with:
+        path: install/bender
+        key: ${{ runner.os }}-bender-${{ env.bender-version }}
     - name: Get bender
       run: make bender
     - name: Build Apps
@@ -325,6 +332,13 @@ jobs:
       run: |
         git submodule update --init -- toolchain/riscv-opcodes
         pip install -r python-requirements.txt
+    - name: Recover the Bender version
+      run: echo "bender-version=$(sed -n 's/^BENDER_VERSION *= *//p' Makefile)" >> $GITHUB_ENV
+    - name: Cache Bender
+      uses: actions/cache@v4
+      with:
+        path: install/bender
+        key: ${{ runner.os }}-bender-${{ env.bender-version }}
     - name: Get bender
       run: make bender
     - name: Build Apps
@@ -372,6 +386,13 @@ jobs:
         name: halide
     - name: Untar halide
       run: tar --use-compress-program zstd -xf halide.tzst
+    - name: Recover the Bender version
+      run: echo "bender-version=$(sed -n 's/^BENDER_VERSION *= *//p' Makefile)" >> $GITHUB_ENV
+    - name: Cache Bender
+      uses: actions/cache@v4
+      with:
+        path: install/bender
+        key: ${{ runner.os }}-bender-${{ env.bender-version }}
     - name: Get bender
       run: make bender
     - name: Build Apps
@@ -537,6 +558,13 @@ jobs:
       run: |
         git submodule update --init -- toolchain/riscv-opcodes
         pip install -r python-requirements.txt
+    - name: Recover the Bender version
+      run: echo "bender-version=$(sed -n 's/^BENDER_VERSION *= *//p' Makefile)" >> $GITHUB_ENV
+    - name: Cache Bender
+      uses: actions/cache@v4
+      with:
+        path: install/bender
+        key: ${{ runner.os }}-bender-${{ env.bender-version }}
     - name: Get bender
       run: make bender
     - name: Build gemm_f16
