@@ -77,7 +77,7 @@ packages:
     dependencies:
     - common_cells
   hci:
-    revision: a8d8132b7f7839fd55f92df65cdc3e361ea80a6b
+    revision: 1df63cb04ed67b433302c6ba8afc51bc650e3db9
     version: 2.6.1
     source:
       Git: https://github.com/pulp-platform/hci.git
@@ -134,7 +134,7 @@ packages:
     - common_cells
     - common_verification
   opope:
-    revision: 4e6532de05e95b46e4cb6019e140e7929b92405b
+    revision: b479d4ec0fefcab0759bfc7847b8ba8fe180ec1f
     version: null
     source:
       Git: https://github.com/pulp-platform/opope.git
