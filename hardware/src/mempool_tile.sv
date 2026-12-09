@@ -607,7 +607,7 @@ module mempool_tile
         .ByteOffWidth(0                                            ),
         .ReqGF       (ReqGF                                        ),
         .RspGF       (RspGF                                        ),
-        .DropBurstWriteRsp(`BURST_DROP_WACK != 0                   ), // TODO can be defaulted to zero
+        .DropBurstWriteRsp(1'b0                                    ),
         .FifoDepth        (BurstFifoDepth                          ),
         .RportWidth       ($bits(local_req_interco_addr_t)         ),
         .WideSink         (PortVoq                                 ),
@@ -1371,7 +1371,6 @@ module mempool_tile
     localparam int unsigned ZStreamId       = RMNumStreams - 1;
     localparam int unsigned StoreFifoDepth  = (TensorEngineType == OPOPE) ? opope_pkg::StoreFifoDepth
                                                                            : redmule_pkg::StoreFifoDepth;
-    localparam bit          CountStoreResps = (`BURST_DROP_WACK == 0);
 
     // Store queue (voq_serializer): a wide store's bursts, on the lanes k * ReqGF, are
     // taken off the engine's port in one cycle
@@ -1395,28 +1394,22 @@ module mempool_tile
 
     assign store_req   = tcdm.req_valid && redmule_req[0].write &&
         (redmule_req[0].id[mempool_pkg::MetaIdWidth-1:idx_width(RMOutstandingTransactions)] == ZStreamId);
-    assign store_block = CountStoreResps && store_req && (&stores_pending_q);
+    assign store_block = store_req && (&stores_pending_q);
     assign store_rsp   = redmule_tcdm_resp_valid[0] && redmule_tcdm_resp_ready[0] &&
         (redmule_tcdm_resp[0].id[mempool_pkg::MetaIdWidth-1:idx_width(RMOutstandingTransactions)] == ZStreamId);
 
     always_comb begin
       stores_pending_d = stores_pending_q;
-      if (CountStoreResps) begin
-        // A store can be accepted in the cycle a response arrives
-        if (store_req && tcdm.req_ready) stores_pending_d = stores_pending_d + 1'b1;
-        if (store_rsp)                   stores_pending_d = stores_pending_d - 1'b1;
-      end
+      // A store can be accepted in the cycle a response arrives
+      if (store_req && tcdm.req_ready) stores_pending_d = stores_pending_d + 1'b1;
+      if (store_rsp)                   stores_pending_d = stores_pending_d - 1'b1;
     end
 
     logic store_in_regs, still_waiting_stores;
     assign store_in_regs = (|redmule_req_qvalid) && redmule_req_q[0].write &&
         (redmule_req_q[0].id[mempool_pkg::MetaIdWidth-1:idx_width(RMOutstandingTransactions)] == ZStreamId);
-    if (CountStoreResps) begin
-      assign still_waiting_stores = store_req || store_in_regs || !sq_empty ||
-                                    (stores_pending_q != '0);
-    end else begin
-      assign still_waiting_stores = !sq_empty;
-    end
+    assign still_waiting_stores = store_req || store_in_regs || !sq_empty ||
+                                  (stores_pending_q != '0);
 
 
     // Wake up core on RedMulE's EOC
@@ -1633,7 +1626,7 @@ module mempool_tile
         .RspGF        (RspGF                                  ),
         .ByteOffWidth (ByteOffset                             ),
         // With the store queue its serialisers send the burst of word 0 last
-        .WriteFirstLast((`BURST_DROP_WACK == 0) && !UseStoreQueue)
+        .WriteFirstLast(!UseStoreQueue)
       ) i_burst_req_grouper (
         .clk_i,
         .rst_ni,

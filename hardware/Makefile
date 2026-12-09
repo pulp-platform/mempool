@@ -127,8 +127,6 @@ vlog_defs   += -DSNITCH_TRACE=$(snitch_trace)
 # RedMulE
 vlog_defs   += -DNUM_REDMULE_TILES=$(num_redmule_tiles)
 vlog_defs   += -DUSE_BURST=$(tcdm_burst)
-burst_drop_wack ?= 0
-vlog_defs   += -DBURST_DROP_WACK=$(burst_drop_wack)
 # Burst managers per tile, each on a slice of the tile's banks
 burst_manager_split ?= 1
 vlog_defs   += -DBURST_MANAGER_SPLIT=$(burst_manager_split)
