@@ -571,3 +571,291 @@ def generate_fmultihead(my_type=np.float32, defines={}):
     Z = np.reshape(Z, (H * M * N), order="C").astype(my_type)
 
     return [X, Y, W_q, W_k, W_v, Z], defines
+
+
+# CELERE-Spectral's local pass: celere_lhsm_f16.
+def generate_fcelere_lhsm(my_type=np.float16, defines={}):
+    """ two calls as the celere_spectral app:
+
+      call 1, attention stage 1: two hub queries (S and L)
+      call 2, attention stage 2: S and L are still hub keys, but S is the
+              only hub query
+    """
+    L = defines['lhsm_LINES']
+    H = defines['lhsm_HEADS']
+    S = defines['lhsm_SPANS']
+    W = defines['lhsm_WIN']
+    D = defines['lhsm_DMODEL']
+    DH = defines['lhsm_DHEAD']
+    assert D == H * DH
+    NW = -(-S // W)
+    LAST = S - (NW - 1) * W
+    LW = W + 2
+    DQKV = 3 * D
+    ROW_S = L * S                    # first summary row
+    ROW_LG = ROW_S + L * NW          # first global probe row
+    ROW_LL = ROW_LG + L * NW         # first local probe row
+    ROWS = ROW_LL + L * NW
+    defines['lhsm_NWIN'] = NW
+    defines['lhsm_DQKV'] = DQKV
+    defines['lhsm_ROW_S'] = ROW_S
+    defines['lhsm_ROW_LG'] = ROW_LG
+    defines['lhsm_ROW_LL'] = ROW_LL
+    defines['lhsm_ROWS'] = ROWS
+    defines['lhsm_ASPAN_N'] = L * H * S * 3
+    defines['lhsm_AHUB1_N'] = L * H * NW * 2 * LW
+    defines['lhsm_AHUB2_N'] = L * H * NW * 1 * LW
+    defines['lhsm_BIAS1_N'] = H * 3 * 3 + H
+    defines['lhsm_BIAS2_N'] = H * 2 * 3 + H
+
+    rng = np.random.default_rng(1404)    # a fixed seed: the same header
+    qkv = rng.standard_normal((ROWS, DQKV)) * 0.3 * rng.uniform(
+        0.5, 2.0, (ROWS, 1))
+    probe = rng.standard_normal(DQKV) * 0.3
+    qkv, probe = (np.array([float('%+.4f' % v) for v in a.ravel()]).astype(
+        np.float16).reshape(a.shape) for a in (qkv, probe))
+    assert np.array_equal(np.array([float('%+.4f' % v) for v in qkv.ravel()])
+                          .astype(np.float16), qkv.ravel()), \
+        "print round trip is not stable"
+
+    # q and k: [line, head, row of the line, DH]
+    t = qkv.astype(np.float64).reshape(ROWS, 3, H, DH)
+    q, k = t[:ROW_S].reshape(L, S, 3, H, DH).transpose(2, 0, 3, 1, 4)[:2]
+    qs, ks = t[ROW_S:ROW_LG].reshape(L, NW, 3, H, DH).transpose(
+        2, 0, 3, 1, 4)[:2]
+
+    tid = np.array([0] * W + [2, 1])
+    neg = -3.0e4
+    hub = np.zeros((LW, LW))
+    hub[:W, :W] = neg
+    hub[np.arange(W), np.arange(W)] = 0.0
+    ego = np.zeros((LW, LW))
+    ego[np.arange(W), np.arange(W)] = 1.0
+    col_r = np.array([1.0] * W + [0.0, 0.0])
+    loc_c = np.array([[1.0, 1, 1], [W, 1, 1], [W, 1, 1]])
+    m = np.array([0, 2, 1])          # family (span, S, L) to type (R, P, S)
+
+    out = []
+    biases = []
+    for call, n_hub in ((1, 2), (2, 1)):
+        if call == 1:                # one constant probe row for every window
+            pr = probe.astype(np.float64).reshape(3, H, 1, DH)
+            ql = np.broadcast_to(pr[0], (L, H, NW, DH))
+            kl = np.broadcast_to(pr[1], (L, H, NW, DH))
+        else:
+            ql, kl = t[ROW_LL:].reshape(L, NW, 3, H, DH).transpose(
+                2, 0, 3, 1, 4)[:2]
+        loc_prior = rng.standard_normal((H, 3, 3))
+        beta = rng.uniform(0.5, 1.5, H)
+        lp = loc_prior - np.max(loc_prior, axis=-1, keepdims=True)
+        lp = lp - np.log(np.sum(np.exp(lp), axis=-1, keepdims=True))
+        # the offline fold of the contract
+        G = (lp[:, m][:, :, m] - np.log(loc_c[m][:, m])[None])[:, :1 + n_hub]
+        delta = -beta * np.log(LAST / W)
+        bias = np.array([float('%+.4f' % v) for v in np.r_[G.ravel(), delta]
+                         ]).astype(np.float16)
+        Gq = bias[:G.size].astype(np.float64).reshape(G.shape)
+        dq = bias[G.size:].astype(np.float64)
+
+        prior = lp - np.log(loc_c)[None]
+        ref_span = np.zeros((L, H, S, 3))
+        ref_hub = np.zeros((L, H, NW, n_hub, LW))
+        for ln in range(L):
+            for h in range(H):
+                for w in range(NW):
+                    live = min(W, S - w * W)
+                    qw = np.zeros((LW, DH))
+                    kw = np.zeros((LW, DH))
+                    qw[:live] = q[ln, h, w * W:w * W + live]
+                    kw[:live] = k[ln, h, w * W:w * W + live]
+                    qw[W], kw[W] = qs[ln, h, w], ks[ln, h, w]
+                    qw[W + 1], kw[W + 1] = ql[ln, h, w], kl[ln, h, w]
+                    x = qw @ kw.T + hub + prior[h][tid[:, None], tid[None, :]]
+                    shift = -beta[h] * np.log(max(live, 1) / W)
+                    x = x + shift * col_r[None, :] - shift * ego
+                    if live < W:
+                        x[:, live:W] += neg
+                    e = np.exp(x - np.max(x, axis=-1, keepdims=True))
+                    a = e / np.sum(e, axis=-1, keepdims=True)
+                    for s in range(live):
+                        ref_span[ln, h, w * W + s] = a[s, [s, W, W + 1]]
+                    ref_hub[ln, h, w] = a[W:W + n_hub]
+
+        res = []
+        for Gx, dx in ((G, delta), (Gq, dq)):
+            c_span = np.zeros((L, H, S, 3))
+            c_hub = np.zeros((L, H, NW, n_hub, LW))
+            for ln in range(L):
+                for h in range(H):
+                    for i in range(S):
+                        w = i // W
+                        z = np.stack([k[ln, h, i], ks[ln, h, w],
+                                      kl[ln, h, w]]) @ q[ln, h, i] + Gx[h, 0]
+                        e = np.exp(z - np.max(z))
+                        c_span[ln, h, i] = e / np.sum(e)
+                    for w in range(NW):
+                        live = min(W, S - w * W)
+                        keys = np.concatenate([k[ln, h, w * W:w * W + live],
+                                               ks[ln, h, w:w + 1],
+                                               kl[ln, h, w:w + 1]])
+                        bj = np.r_[np.full(live, dx[h] if live < W else 0.0),
+                                   0.0, 0.0]
+                        for eta, qq in enumerate(
+                                (qs[ln, h, w], ql[ln, h, w])[:n_hub]):
+                            z = keys @ qq + (Gx[h, 1 + eta,
+                                                [0] * live + [1, 2]] + bj)
+                            e = np.exp(z - np.max(z))
+                            e = e / np.sum(e)
+                            c_hub[ln, h, w, eta, :live] = e[:live]
+                            c_hub[ln, h, w, eta, W:] = e[live:]
+            res.append((c_span, c_hub))
+        err = max(np.abs(ref_span - res[0][0]).max(),
+                  np.abs(ref_hub - res[0][1]).max())
+        assert err < 1e-9, "the fold does not match the model: %g" % err
+        biases.append(bias)
+        out += [np.array([float('%+.4f' % v) for v in a.ravel()]).astype(
+            np.float16).astype(my_type) for a in res[1]]
+
+    inputs = [qkv.reshape(-1), probe, biases[0], biases[1]]
+    return [a.astype(my_type) for a in inputs] + out, defines
+
+
+# CELERE fills of a GEMM output: celere_fill_f16.
+def generate_fcelere_fill(my_type=np.float16, defines={}):
+    """The bias fills of celere
+    """
+    W = defines['fill_W']
+    R = defines['fill_ROWS']
+    OFF = defines['fill_OFF']
+    E = defines['wterm_EL']
+    P = defines['wterm_PRB']
+    WN = defines['wterm_WIN']
+    G = defines['wterm_SPAN']
+    C = defines['wterm_C']
+    NS = -(-P // WN) * G
+    defines['wterm_NSUM'] = NS
+
+    rng = np.random.default_rng(2611)
+    b = rng.integers(-64, 64, OFF + R * W + W) / 16.0
+    b_gold = b.copy()
+    b_gold[OFF:OFF + R * W] = np.tile(b[OFF + R * W:], R)
+    y = rng.integers(-64, 64, (E, P, C)) / 16.0
+    ys = rng.integers(-64, 64, (E, NS, C)) / 16.0
+    r = np.arange(P)
+    h = np.concatenate([y.ravel(), ys.ravel()])
+    h_gold = np.concatenate([ys[:, r // WN * G + r % G].ravel(), ys.ravel()])
+    for a in (b, b_gold, h, h_gold):
+        assert np.array_equal(a.astype(np.float16).astype(np.float64), a) \
+            and np.array_equal(np.array([float('%+.4f' % v) for v in a]), a), \
+            "fp16 or print round trip is not exact"
+    return [b.astype(my_type), b_gold.astype(my_type), h.astype(my_type),
+            h_gold.astype(my_type)], defines
+
+
+# CELERE global softmax: celere_gsm_f16.
+def generate_fcelere_gsm(my_type=np.float16, defines={}):
+    """Logits and golden of celere_gsm_f16: the two calls:
+
+      call 1, att stage 1
+      call 2, att stage 2
+    """
+    NS = -(-defines['gsm_PRB'] // defines['gsm_SPAN_PRBS'])
+    W = defines['gsm_WIN']
+    NW = -(-NS // W)
+    LG = NS + NW
+    TE = defines['gsm_TE_PAIR']
+    KP = -(-LG // 4) * 4
+    QR1 = -(-LG // TE) * TE
+    QR2 = -(-NS // TE) * TE
+    PAIRS = defines['gsm_LINES'] * defines['gsm_HEADS']
+    POISON, MASKED = 30000, -1
+    defines.update(gsm_SPANS=NS, gsm_NWIN=NW, gsm_PAIRS=PAIRS, gsm_KP=KP,
+                   gsm_QR1=QR1, gsm_QR2=QR2, gsm_N1=PAIRS * QR1 * KP,
+                   gsm_N2=PAIRS * QR2 * KP, gsm_POISON=POISON,
+                   gsm_MASKED=MASKED)
+
+    # keep the golden and the kernel working on identical numbers
+    def text16(v):
+        # the fp16 value of the 4 decimals print_array writes
+        t = np.array([float('%+.4f' % x) for x in np.ravel(v)]).astype(
+            np.float16)
+        assert np.array_equal(np.array([float('%+.4f' % x) for x in t])
+                              .astype(np.float16), t), \
+            "print round trip is not stable"
+        return t.astype(np.float64).reshape(np.shape(v))
+
+    # a query reads its k_guard
+    # nearest spans and the probe of its own window
+    SP = defines['gsm_SPAN_PRBS']
+    k_guard = -(-defines['gsm_TRAIN_PRBS'] // SP)
+    pos_slot = ((np.arange(NW * W) + 0.5) * SP).astype(np.float32)
+    n_real = np.minimum(W, np.maximum(0, NS - np.arange(NW) * W))
+    w_real = (np.arange(W)[None, :] < n_real[:, None]).astype(np.float32)
+    pos_p = ((w_real * pos_slot.reshape(NW, W)).sum(-1)
+             / np.maximum(w_real.sum(-1), 1.0)).astype(np.float32)
+    window = np.concatenate([np.arange(NS) // W, np.arange(NW)])
+    mask = (np.arange(LG) < NS)[None, :] | (window[:, None] == window[None, :])
+    if k_guard < NS:
+        pos = np.concatenate([pos_slot[:NS], pos_p])
+        d = np.abs(pos[:, None] - pos[None, :NS])
+        order = np.argsort(d, axis=1, kind="stable")[:, :k_guard]
+        near = np.zeros(d.shape, bool)
+        np.put_along_axis(near, order, True, axis=1)
+        mask[:, :NS] &= near
+    rng = np.random.default_rng(2411)   # a fixed seed: the same header
+    out = []
+    for QR, n_q in ((QR1, LG), (QR2, NS)):
+        s = np.full((PAIRS, QR, KP), float(POISON))
+        a = np.full((PAIRS, QR, KP), float(MASKED))
+        for p in range(PAIRS):
+            for r in range(n_q):
+                keys = np.flatnonzero(mask[r])
+                n = keys.size
+                style = rng.integers(6)
+                if style == 0:
+                    x = rng.normal(0.0, 0.5, n)
+                elif style == 1:
+                    x = rng.normal(0.0, 3.0, n)
+                elif style == 2:          # one key far above: t below -100
+                    x = rng.normal(0.0, 1.0, n)
+                    x[rng.integers(n)] += 150.0
+                elif style == 3:          # all equal
+                    x = np.full(n, rng.normal(0.0, 4.0))
+                elif style == 4:          # spread wide
+                    x = rng.uniform(-60.0, 60.0, n)
+                else:                     # around a large value
+                    x = rng.normal(0.0, 2.0, n) + rng.choice([-1e3, 1e3])
+                x = text16(x)
+                e = np.exp(x - np.max(x))
+                s[p, r, keys] = x
+                a[p, r, keys] = e / np.sum(e)
+        out += [text16(s), text16(a)]
+    return [v.ravel().astype(my_type) for v in out], defines
+
+
+# Blocks repeated: repeat_f16.
+def generate_frepeat(my_type=np.float16, defines={}):
+    """different cases for test of repeat_f16
+    """
+    rng = np.random.default_rng(2611)
+    pos = defines['r1_OFF']
+    buf = [rng.integers(-64, 64, pos) / 16.0]
+    gold = [buf[0]]
+    for k in range(1, 6):
+        N, L, R = (defines['r%d_%s' % (k, x)] for x in ('N', 'LEN', 'REPS'))
+        src = rng.integers(-64, 64, (N, L)) / 16.0
+        dst = rng.integers(-64, 64, N * R * L) / 16.0
+        res = np.repeat(src, R, axis=0)
+        assert np.array_equal(res.ravel(), np.tile(src, (1, R)).ravel())
+        defines['r%d_DST' % k] = pos
+        defines['r%d_SRC' % k] = pos + N * R * L
+        pos += N * R * L + N * L
+        buf += [dst, src.ravel()]
+        gold += [res.ravel(), src.ravel()]
+    defines['BUF_N'] = pos
+    buf, gold = np.concatenate(buf), np.concatenate(gold)
+    for a in (buf, gold):
+        assert np.array_equal(a.astype(np.float16).astype(np.float64), a) \
+            and np.array_equal(np.array([float('%+.4f' % v) for v in a]), a), \
+            "fp16 or print round trip is not exact"
+    return [buf.astype(my_type), gold.astype(my_type)], defines

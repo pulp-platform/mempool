@@ -1,0 +1,98 @@
+// Copyright 2026 ETH Zurich and University of Bologna.
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+
+// TensorPool test data: build with config=tensorpool and DATA_PARAMS=<this file>.
+
+{
+  // CELERE hub local pass
+  "celere_lhsm_f16": {
+    "type": "float16",
+    "defines": [
+      ("lhsm_LINES", 2)
+      ("lhsm_HEADS", 2)
+      ("lhsm_SPANS", 137)
+      ("lhsm_WIN", 12)
+      ("lhsm_DMODEL", 256)
+      ("lhsm_DHEAD", 128)
+    ]
+    "arrays": [
+      ("__fp16", "l2_qkv")
+      ("__fp16", "l2_probe")
+      ("__fp16", "l2_bias1")
+      ("__fp16", "l2_bias2")
+      ("__fp16", "l2_aspan1")
+      ("__fp16", "l2_ahub1")
+      ("__fp16", "l2_aspan2")
+      ("__fp16", "l2_ahub2")
+    ]
+  },
+
+  // the bias fills of celere
+  "celere_fill_f16": {
+    "type": "float16",
+    "defines": [
+      ("fill_W", 336)
+      ("fill_ROWS", 1092)
+      ("fill_OFF", 1024)
+      ("wterm_EL", 16)
+      ("wterm_PRB", 273)
+      ("wterm_WIN", 24)
+      ("wterm_SPAN", 2)
+      ("wterm_C", 64)
+    ]
+    "arrays": [
+      ("__fp16", "l2_b")
+      ("__fp16", "l2_b_gold")
+      ("__fp16", "l2_h")
+      ("__fp16", "l2_h_gold")
+    ]
+  },
+
+  // CELERE global softmax
+  "celere_gsm_f16": {
+    "type": "float16",
+    "defines": [
+      ("gsm_PRB", 273)
+      ("gsm_SPAN_PRBS", 2)
+      ("gsm_WIN", 12)
+      ("gsm_LINES", 2)
+      ("gsm_HEADS", 2)
+      ("gsm_TE_PAIR", 4)
+      ("gsm_TRAIN_PRBS", 24)
+    ]
+    "arrays": [
+      ("__fp16", "l2_s1")
+      ("__fp16", "l2_a1")
+      ("__fp16", "l2_s2")
+      ("__fp16", "l2_a2")
+    ]
+  },
+
+  // repeat an axis of a tensor
+  "repeat_f16": {
+    "type": "float16",
+    "defines": [
+      ("r1_N", 1)
+      ("r1_LEN", 336)
+      ("r1_REPS", 1092)
+      ("r1_OFF", 1024)
+      ("r2_N", 2)
+      ("r2_LEN", 256)
+      ("r2_REPS", 12)
+      ("r3_N", 1)
+      ("r3_LEN", 1008)
+      ("r3_REPS", 5)
+      ("r4_N", 1024)
+      ("r4_LEN", 16)
+      ("r4_REPS", 6)
+      ("r5_N", 2)
+      ("r5_LEN", 160)
+      ("r5_REPS", 160)
+    ]
+    "arrays": [
+      ("__fp16", "l2_buf")
+      ("__fp16", "l2_gold")
+    ]
+  },
+}
