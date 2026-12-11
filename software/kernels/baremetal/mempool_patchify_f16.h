@@ -9,64 +9,61 @@
  *
  *     [Nf, Nt, C]  ->  [Nf/Nh * Nt/Nw * C, Nh*Nw]
  *
- * A TOKEN is one (subcarrier block, symbol block, channel) triple and its row is
- * that block's Nh x Nw window of one channel, read subcarrier-major:
+ * A TOKEN is one (subcarrier block, symbol block, channel) triple and its row
+ * is that block's Nh x Nw window of one channel, read subcarrier-major:
  *
- *     token = (fb * (Nt/Nw) + tb) * C + c        fb in [0, Nf/Nh), tb in [0, Nt/Nw)
- *     p     = (f - fb*Nh) * Nw + (t - tb*Nw)
- *     dst[token][p] = src[f][t][c]
+ *     token = (fb * (Nt/Nw) + tb) * C + c        fb in [0, Nf/Nh), tb in [0,
+ * Nt/Nw) p     = (f - fb*Nh) * Nw + (t - tb*Nw) dst[token][p] = src[f][t][c]
  *
- * THE CHANNEL AXIS IS WHY THIS IS NOT A DMA JOB.  It is interleaved in the source
- * and is part of the token index in the destination, so the innermost run of any
- * descriptor is a single 2-byte element at a 2*C-byte stride -- one TCDM line-cycle
- * per element.  On the cores it is an ordinary strided gather.
+ * THE CHANNEL AXIS IS WHY THIS IS NOT A DMA JOB.  It is interleaved in the
+ * source and is part of the token index in the destination, so the innermost
+ * run of any descriptor is a single 2-byte element at a 2*C-byte stride -- one
+ * TCDM line-cycle per element.  On the cores it is an ordinary strided gather.
  *
  * `tok0` is the first GLOBAL token this cluster owns and `f0` the first global
- * subcarrier of the slab it holds; `src` points at that slab, not at the grid.  The
- * two are separate because a lane's token slab need not start on a subcarrier
- * block -- see the per-lane slab premise in cevit_pipeline.py.
+ * subcarrier of the slab it holds; `src` points at that slab, not at the grid.
+ * The two are separate because a lane's token slab need not start on a
+ * subcarrier block -- see the per-lane slab premise in cevit_pipeline.py.
  *
  * ---- how it walks -----------------------------------------------------------
  *
- * THE TOKEN SIDE IS ONE CONTIGUOUS RUN.  A work unit is a (token, patch row) pair
- * and the units are numbered u = j*Nh + a, so consecutive units write consecutive
- * Nw-element rows: over a whole chunk of units the token-major pointer only ever
- * post-increments by one halfword and is never recomputed.
+ * THE TOKEN SIDE IS ONE CONTIGUOUS RUN.  A work unit is a (token, patch row)
+ * pair and the units are numbered u = j*Nh + a, so consecutive units write
+ * consecutive Nw-element rows: over a whole chunk of units the token-major
+ * pointer only ever post-increments by one halfword and is never recomputed.
  *
- * THE GRID SIDE WALKS ITSELF TOO, with the two-stride trick mempool_cmatmul_f16.h
- * uses for its %[N] / %[N31] pair.  Within a patch row the grid steps by C; the LAST
- * element of the row is given the wrap stride (Nt - Nw + 1) * C instead, which lands
- * the pointer exactly on the next patch row's first element.  So an entire token --
- * Nh rows -- costs one address computation, not Nh of them.
+ * THE GRID SIDE WALKS ITSELF TOO, with the two-stride trick
+ * mempool_cmatmul_f16.h uses for its %[N] / %[N31] pair.  Within a patch row
+ * the grid steps by C; the LAST element of the row is given the wrap stride (Nt
+ * - Nw + 1) * C instead, which lands the pointer exactly on the next patch
+ * row's first element.  So an entire token -- Nh rows -- costs one address
+ * computation, not Nh of them.
  *
- * AND SO THERE IS NO DIVISION IN THE BODY.  A core takes a CONTIGUOUS CHUNK of the
- * unit axis rather than an interleaved stride of it, which lets (fb, tb, c, a)
- * increment and carry from one unit to the next.  The five divisions that decompose
- * the chunk's first unit are paid once, on entry.  Occupancy is unaffected: there are
- * n_tok * Nh units, thousands of them, against at most 1024 cores.
+ * AND SO THERE IS NO DIVISION IN THE BODY.  A core takes a CONTIGUOUS CHUNK of
+ * the unit axis rather than an interleaved stride of it, which lets (fb, tb, c,
+ * a) increment and carry from one unit to the next.  The five divisions that
+ * decompose the chunk's first unit are paid once, on entry.  Occupancy is
+ * unaffected: there are n_tok * Nh units, thousands of them, against at most
+ * 1024 cores.
  *
- * THE `!` IS LOAD-BEARING.  `p.lhu %[v], %[s](%[p]!)` is the post-increment encoding;
- * without it the assembler takes the register-offset form that does NOT write the
- * address back, the pointer never moves, and the "+&r" constraint hides it from the
- * compiler.
- *
- * Neither kernel ends in a barrier: the caller rendezvouses, like every other kernel
- * here.
+ * Neither kernel ends in a barrier: the caller rendezvouses, like every other
+ * kernel here.
  */
 
-/* Four elements of a patch row: load the run, then store it, so the load-use latency
- * of one is covered by the next.  `ls` and `ds` are post-increment strides in BYTES;
- * one of the two is always 2 -- the token-major end, which is contiguous. */
+/* Four elements of a patch row: load the run, then store it, so the load-use
+ * latency of one is covered by the next.  `ls` and `ds` are post-increment
+ * strides in BYTES; one of the two is always 2 -- the token-major end, which is
+ * contiguous. */
 #define PATCH_F16_UNROLLED4_LOOP                                               \
   {                                                                            \
-    asm volatile("p.lhu %[v0], %[ls](%[s]!) \n\t"                              \
-                 "p.lhu %[v1], %[ls](%[s]!) \n\t"                              \
-                 "p.lhu %[v2], %[ls](%[s]!) \n\t"                              \
-                 "p.lhu %[v3], %[ls](%[s]!) \n\t"                              \
-                 "p.sh  %[v0], %[ds](%[d]!) \n\t"                              \
-                 "p.sh  %[v1], %[ds](%[d]!) \n\t"                              \
-                 "p.sh  %[v2], %[ds](%[d]!) \n\t"                              \
-                 "p.sh  %[v3], %[ds](%[d]!) \n\t"                              \
+    asm volatile("p.lhu.rrpost %[v0], (%[s]), %[ls] \n\t"                      \
+                 "p.lhu.rrpost %[v1], (%[s]), %[ls] \n\t"                      \
+                 "p.lhu.rrpost %[v2], (%[s]), %[ls] \n\t"                      \
+                 "p.lhu.rrpost %[v3], (%[s]), %[ls] \n\t"                      \
+                 "p.sh.rrpost  %[v0], (%[d]), %[ds] \n\t"                      \
+                 "p.sh.rrpost  %[v1], (%[d]), %[ds] \n\t"                      \
+                 "p.sh.rrpost  %[v2], (%[d]), %[ds] \n\t"                      \
+                 "p.sh.rrpost  %[v3], (%[d]), %[ds] \n\t"                      \
                  : [v0] "=&r"(v0), [v1] "=&r"(v1), [v2] "=&r"(v2),             \
                    [v3] "=&r"(v3), [s] "+&r"(s), [d] "+&r"(d)                  \
                  : [ls] "r"(ls), [ds] "r"(ds)                                  \
@@ -74,15 +71,15 @@
   }
 
 /* Two elements and one element at the in-row strides.  The tail is written
- * STRAIGHT-LINE rather than as a second loop: a patch row is Nw elements (7 in the
- * CEViT template), so the remainder is most of it and a loop's addi/bnez would be a
- * third of the tail's instructions. */
+ * STRAIGHT-LINE rather than as a second loop: a patch row is Nw elements (7 in
+ * the CEViT template), so the remainder is most of it and a loop's addi/bnez
+ * would be a third of the tail's instructions. */
 #define PATCH_F16_UNROLLED2_LOOP                                               \
   {                                                                            \
-    asm volatile("p.lhu %[v0], %[ls](%[s]!) \n\t"                              \
-                 "p.lhu %[v1], %[ls](%[s]!) \n\t"                              \
-                 "p.sh  %[v0], %[ds](%[d]!) \n\t"                              \
-                 "p.sh  %[v1], %[ds](%[d]!) \n\t"                              \
+    asm volatile("p.lhu.rrpost %[v0], (%[s]), %[ls] \n\t"                      \
+                 "p.lhu.rrpost %[v1], (%[s]), %[ls] \n\t"                      \
+                 "p.sh.rrpost  %[v0], (%[d]), %[ds] \n\t"                      \
+                 "p.sh.rrpost  %[v1], (%[d]), %[ds] \n\t"                      \
                  : [v0] "=&r"(v0), [v1] "=&r"(v1), [s] "+&r"(s), [d] "+&r"(d)  \
                  : [ls] "r"(ls), [ds] "r"(ds)                                  \
                  : "memory");                                                  \
@@ -90,20 +87,20 @@
 
 #define PATCH_F16_SINGLE                                                       \
   {                                                                            \
-    asm volatile("p.lhu %[v0], %[ls](%[s]!) \n\t"                              \
-                 "p.sh  %[v0], %[ds](%[d]!) \n\t"                              \
+    asm volatile("p.lhu.rrpost %[v0], (%[s]), %[ls] \n\t"                      \
+                 "p.sh.rrpost  %[v0], (%[d]), %[ds] \n\t"                      \
                  : [v0] "=&r"(v0), [s] "+&r"(s), [d] "+&r"(d)                  \
                  : [ls] "r"(ls), [ds] "r"(ds)                                  \
                  : "memory");                                                  \
   }
 
-/* The LAST element of a patch row, at the WRAP strides: the grid side advances by
- * (Nt - Nw + 1) * C instead of C, which is what makes the next iteration start on the
- * next patch row with no pointer fixup between them. */
+/* The LAST element of a patch row, at the WRAP strides: the grid side advances
+ * by (Nt - Nw + 1) * C instead of C, which is what makes the next iteration
+ * start on the next patch row with no pointer fixup between them. */
 #define PATCH_F16_WRAP                                                         \
   {                                                                            \
-    asm volatile("p.lhu %[v0], %[lw](%[s]!) \n\t"                              \
-                 "p.sh  %[v0], %[dw](%[d]!) \n\t"                              \
+    asm volatile("p.lhu.rrpost %[v0], (%[s]), %[lw] \n\t"                      \
+                 "p.sh.rrpost  %[v0], (%[d]), %[dw] \n\t"                      \
                  : [v0] "=&r"(v0), [s] "+&r"(s), [d] "+&r"(d)                  \
                  : [lw] "r"(lw), [dw] "r"(dw)                                  \
                  : "memory");                                                  \
@@ -139,8 +136,8 @@ void patchify_f16p(const __fp16 *__restrict__ src, __fp16 *__restrict__ dst,
   const uint32_t lw = (nt - nw + 1u) * nc * elem_b, dw = elem_b;
   uint32_t v0, v1, v2, v3;
 
-  // This core's CONTIGUOUS chunk of the unit axis, and the only divisions in the
-  // kernel: everything below increments and carries from here.
+  // This core's CONTIGUOUS chunk of the unit axis, and the only divisions in
+  // the kernel: everything below increments and carries from here.
   uint32_t u = (core_id * units) / numThreads;
   uint32_t u1 = ((core_id + 1u) * units) / numThreads;
 
@@ -177,9 +174,10 @@ void patchify_f16p(const __fp16 *__restrict__ src, __fp16 *__restrict__ dst,
 }
 
 /* The inverse: src[f][t][c] = dst[token][p], same indexing and the same walk
- * throughout, with the load and store roles swapped -- the token-major side is the
- * contiguous one to READ from and the grid the strided one to write.  `grid` is this
- * cluster's slab of the resource grid and `patched` the token-major tensor. */
+ * throughout, with the load and store roles swapped -- the token-major side is
+ * the contiguous one to READ from and the grid the strided one to write. `grid`
+ * is this cluster's slab of the resource grid and `patched` the token-major
+ * tensor. */
 void unpatchify_f16p(const __fp16 *__restrict__ patched,
                      __fp16 *__restrict__ grid, uint32_t tok0, uint32_t f0,
                      uint32_t n_tok, uint32_t nt, uint32_t nh, uint32_t nw,
