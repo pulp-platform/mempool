@@ -134,7 +134,7 @@ packages:
     - common_cells
     - common_verification
   opope:
-    revision: b479d4ec0fefcab0759bfc7847b8ba8fe180ec1f
+    revision: 43b41616eddf3d9a38cdb2d95f0d759cb6e503ac
     version: null
     source:
       Git: https://github.com/pulp-platform/opope.git

@@ -1369,8 +1369,6 @@ module mempool_tile
     end
 
     localparam int unsigned ZStreamId       = RMNumStreams - 1;
-    localparam int unsigned StoreFifoDepth  = (TensorEngineType == OPOPE) ? opope_pkg::StoreFifoDepth
-                                                                           : redmule_pkg::StoreFifoDepth;
 
     // Store queue (voq_serializer): a wide store's bursts, on the lanes k * ReqGF, are
     // taken off the engine's port in one cycle
@@ -1383,34 +1381,42 @@ module mempool_tile
     logic             [NumRemoteDirs-1:0]  sq_out_valid, sq_out_ready;
     logic                                  sq_ready, sq_empty;
 
-    // Stores in flight before the engine's port is held back: with the queue, its entries, its
-    // two registers per direction and those whose response is on its way (the port then takes
-    // one store per cycle)
-    localparam int unsigned StorePendingMax = StoreFifoDepth +
-        (UseStoreQueue ? 2 * StoreQueueDepth + 64 + 2 * NumRemoteDirs : 0);
-    logic store_req, store_block, store_rsp;
-    logic [$clog2(StorePendingMax+1)-1:0] stores_pending_d, stores_pending_q;
-    `FF(stores_pending_q, stores_pending_d, '0, clk_i, rst_ni);
+    // O-POPE gets one response per wide store (lane 0), in cycles without a load response
+    localparam bit OpopeStoreResp = (TensorEngineType == OPOPE) && opope_pkg::WaitStoreResp;
+    rm_dresp_t [RMMasterPorts-1:0] tt_resp;
+    logic      [RMMasterPorts-1:0] tt_resp_in_valid, tt_resp_valid;
 
-    assign store_req   = tcdm.req_valid && redmule_req[0].write &&
-        (redmule_req[0].id[mempool_pkg::MetaIdWidth-1:idx_width(RMOutstandingTransactions)] == ZStreamId);
-    assign store_block = store_req && (&stores_pending_q);
-    assign store_rsp   = redmule_tcdm_resp_valid[0] && redmule_tcdm_resp_ready[0] &&
-        (redmule_tcdm_resp[0].id[mempool_pkg::MetaIdWidth-1:idx_width(RMOutstandingTransactions)] == ZStreamId);
+    if (OpopeStoreResp) begin : gen_store_resp
+      localparam int unsigned ZAckWidth = $clog2(opope_pkg::MaxStoresInFlight + 1);
+      logic                 z_ack_received, z_ack_valid, z_ack_deliver;
+      logic [ZAckWidth-1:0] z_pending_acks_cnt_d, z_pending_acks_cnt_q;
+      `FF(z_pending_acks_cnt_q, z_pending_acks_cnt_d, '0, clk_i, rst_ni);
 
-    always_comb begin
-      stores_pending_d = stores_pending_q;
-      // A store can be accepted in the cycle a response arrives
-      if (store_req && tcdm.req_ready) stores_pending_d = stores_pending_d + 1'b1;
-      if (store_rsp)                   stores_pending_d = stores_pending_d - 1'b1;
+      // A wide store gets one response, on lane 0
+      assign z_ack_received = redmule_tcdm_resp_valid[0] && (redmule_tcdm_resp[0].id[mempool_pkg::MetaIdWidth-1:
+                              idx_width(RMOutstandingTransactions)] == ZStreamId);
+      // Keep store responses out of the transactions table
+      assign tt_resp_in_valid     = redmule_tcdm_resp_valid & ~RMMasterPorts'(z_ack_received);
+      // Send a pending store response only in a cycle without a load response
+      assign z_ack_valid          = !tt_resp_valid[0] && (z_pending_acks_cnt_q != '0);
+      assign z_ack_deliver        = z_ack_valid && (&redmule_resp_qready);
+      assign z_pending_acks_cnt_d = z_pending_acks_cnt_q - ZAckWidth'(z_ack_deliver) + ZAckWidth'(z_ack_received);
+
+      // Z ack response for O-POPE carrying no data, only Z's id: O-POPE counts it as one answered store
+      rm_dresp_t z_ack_resp;
+      assign z_ack_resp          = '{id: meta_id_t'(ZStreamId << idx_width(RMOutstandingTransactions)), default: '0};
+      assign redmule_resp_q      = z_ack_valid ? {RMMasterPorts{z_ack_resp}} : tt_resp;
+      assign redmule_resp_qvalid = tt_resp_valid | {RMMasterPorts{z_ack_valid}};
+
+      `ASSERT(ZAckOverflow, z_ack_received |-> (z_pending_acks_cnt_q != '1) || z_ack_deliver, clk_i, !rst_ni,
+              "Store responses beyond O-POPE's stores in flight")
+      `ASSERT_FINAL(ZAcksDelivered, (z_pending_acks_cnt_q == '0) && sq_empty,
+                    "Store responses left undelivered")
+    end else begin : gen_no_store_resp
+      assign tt_resp_in_valid    = redmule_tcdm_resp_valid;
+      assign redmule_resp_q      = tt_resp;
+      assign redmule_resp_qvalid = tt_resp_valid;
     end
-
-    logic store_in_regs, still_waiting_stores;
-    assign store_in_regs = (|redmule_req_qvalid) && redmule_req_q[0].write &&
-        (redmule_req_q[0].id[mempool_pkg::MetaIdWidth-1:idx_width(RMOutstandingTransactions)] == ZStreamId);
-    assign still_waiting_stores = store_req || store_in_regs || !sq_empty ||
-                                  (stores_pending_q != '0);
-
 
     // Wake up core on RedMulE's EOC
     assign wake_up = wake_up_q | {{(NumCoresPerTile-1){1'b0}},redmule_evt[0]};
@@ -1427,8 +1433,8 @@ module mempool_tile
       assign tcdm.resp_data[(p+1)*DataWidth-1:p*DataWidth] = redmule_resp[p].data;
 
     end : gen_redmule_tcdm
-    assign redmule_req_valid  = {RMMasterPorts{tcdm.req_valid && !store_block}};
-    assign tcdm.req_ready     = &(redmule_req_ready) && !store_block;
+    assign redmule_req_valid  = {RMMasterPorts{tcdm.req_valid}};
+    assign tcdm.req_ready     = &(redmule_req_ready);
     assign tcdm.resp_valid    = &(redmule_resp_valid);
     assign redmule_resp_ready = {RMMasterPorts{tcdm.resp_ready}};
     assign tcdm.resp_id       = redmule_resp[0].id[mempool_pkg::MetaIdWidth-1:idx_width(RMOutstandingTransactions)];
@@ -1483,10 +1489,10 @@ module mempool_tile
       .clk_i         (clk_i                  ),
       .rst_ni        (rst_ni                 ),
       .resp_payload_i(redmule_tcdm_resp      ),
-      .resp_valid_i  (redmule_tcdm_resp_valid),
+      .resp_valid_i  (tt_resp_in_valid       ),
       .resp_ready_o  (redmule_tcdm_resp_ready),
-      .resp_payload_o(redmule_resp_q         ),
-      .resp_valid_o  (redmule_resp_qvalid    ),
+      .resp_payload_o(tt_resp                ),
+      .resp_valid_o  (tt_resp_valid          ),
       .resp_ready_i  (redmule_resp_qready    )
     );
 

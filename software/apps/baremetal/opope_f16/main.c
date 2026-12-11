@@ -122,7 +122,8 @@ int main() {
     unsigned int W_ptr = (unsigned int) (l1_W);
     hwpe_soft_clear();
     mempool_wait(10);
-    opope_cfg(X_ptr, W_ptr, Y_ptr, matrix_M, matrix_N, matrix_P, 0, HWPE_OP, Float16, Float16, 1);
+    opope_cfg(X_ptr, W_ptr, Y_ptr, matrix_M, matrix_N, matrix_P, 0, HWPE_OP,
+              Float16, Float16, 1, 1);
     mempool_wait(10);
     // Start OPOPE operation
     mempool_start_benchmark();
@@ -168,7 +169,8 @@ int main() {
     unsigned int W_ptr = (unsigned int) (l1_W);
     hwpe_soft_clear();
     mempool_wait(10);
-    opope_cfg(X_ptr, W_ptr, Y_ptr, (matrix_M / num_redmules), matrix_N, matrix_P, W_shift, HWPE_OP, Float16, Float16, num_redmules);
+    opope_cfg(X_ptr, W_ptr, Y_ptr, (matrix_M / num_redmules), matrix_N,
+              matrix_P, W_shift, HWPE_OP, Float16, Float16, num_redmules, 1);
     mempool_wait(10);
     mempool_start_benchmark();
     time_start = mempool_get_timer();
@@ -215,7 +217,7 @@ int main() {
       hwpe_soft_clear();
       mempool_wait(10);
       opope_cfg(X_ptr, W_ptr, Y_ptr, matrix_M, matrix_N, matrix_P, 0, HWPE_OP,
-                Float16, Float16, 1);
+                Float16, Float16, 1, 1);
       mempool_wait(10);
       // Start OPOPE operation
       hwpe_trigger_job();
