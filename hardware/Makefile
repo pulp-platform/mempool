@@ -161,6 +161,9 @@ vlog_defs   += -DX_REGBUFFER_DEPTH=$(opope_regb_x_depth)
 vlog_defs   += -DW_REGBUFFER_DEPTH=$(opope_regb_w_depth)
 # O-POPE waits for its store responses (the tile answers each store once)
 vlog_defs   += -DOPOPE_WAIT_STORE_RESP=1
+# O-POPE jobs queued and run back to back (1: no chaining)
+opope_chain_depth ?= 3
+vlog_defs   += -DOPOPE_CHAIN_DEPTH=$(opope_chain_depth)
 ifdef tensor_engine
 	vlog_defs += -DTENSOR_ENGINE_TYPE=$(shell echo $(tensor_engine) | tr a-z A-Z)
 endif
