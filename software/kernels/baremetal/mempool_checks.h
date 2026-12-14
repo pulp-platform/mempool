@@ -164,8 +164,8 @@ void mempool_check_f16(__fp16 *__restrict__ pRes, __fp16 *__restrict__ pExp,
       uint32_t print = error || verbose;
       ERRORS += error;
       if (print) {
-        printf("CHECK(%d): EXP = %08X - RESP = %08X\n", i, *(int32_t *)&exp,
-               *(int32_t *)&res);
+        printf("CHECK(%d): EXP = %08X - RESP = %08X\n", i, *(uint16_t *)&exp,
+               *(uint16_t *)&res);
       }
     }
     printf("%d ERRORS out of %d CHECKS\n", ERRORS, NEL);
@@ -200,7 +200,7 @@ void mempool_check_f8(__fp8 *__restrict__ pRes, __fp8 *__restrict__ pExp,
       ERRORS += error;
       if (print) {
         printf("CHECK(%d): EXP = %02X - RESP = %02X - DIFF = %04X\n", i,
-               *(int32_t *)&exp, *(int32_t *)&res, *(int32_t *)&diff);
+               *(uint8_t *)&exp, *(uint8_t *)&res, *(uint8_t *)&diff);
       }
     }
     printf("%d ERRORS out of %d CHECKS\n", ERRORS, NEL);
